@@ -21,7 +21,7 @@ module Async
 		ClosedError = Queue::ClosedError
 		
 		# A waiter represents a fiber waiting to dequeue with a given priority.
-		Waiter = Struct.new(:fiber, :priority, :sequence, :condition, :value) do
+		Waiter = Struct.new(:fiber, :priority, :sequence, :condition, :value, :signaled) do
 			include Comparable
 			
 			def <=>(other)
@@ -34,8 +34,9 @@ module Async
 				end
 			end
 			
-			def signal(value)
+			def signal(value, signaled: true)
 				self.value = value
+				self.signaled = signaled
 				condition.signal
 			end
 			
@@ -78,7 +79,7 @@ module Async
 				
 				# Signal all waiting fibers with nil, skipping dead/invalid ones:
 				while waiter = @waiting.pop
-					waiter.signal(nil)
+					waiter.signal(nil, signaled: false)
 				end
 			end
 		end
@@ -194,14 +195,32 @@ module Async
 				
 				condition = ConditionVariable.new
 				
+				received = false
 				begin
-					waiter = Waiter.new(Fiber.current, priority, sequence, condition, nil)
+					waiter = Waiter.new(Fiber.current, priority, sequence, condition, nil, false)
 					@waiting.push(waiter)
 					
 					# Wait for our specific condition variable to be signaled:
-					return waiter.wait_for_value(@mutex, timeout)
+					result = waiter.wait_for_value(@mutex, timeout)
+					received = true
+					return result
 				ensure
-					waiter&.invalidate!
+					if waiter
+						waiter.invalidate!
+						# If we were signaled an item but aborted before returning it (e.g. task stopped),
+						# hand it off to the next live waiter or re-queue it at the front so it is never lost:
+						if waiter.signaled && !received
+							delivered = false
+							while next_waiter = @waiting.pop
+								if next_waiter.valid?
+									next_waiter.signal(waiter.value)
+									delivered = true
+									break
+								end
+							end
+							@items.unshift(waiter.value) unless delivered
+						end
+					end
 				end
 			end
 		end
