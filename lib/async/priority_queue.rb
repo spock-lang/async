@@ -186,7 +186,7 @@ module Async
 				end
 				
 				# Handle immediate timeout (non-blocking)
-				return nil if timeout == 0
+				return nil if timeout && timeout <= 0
 				
 				# Need to wait - create our own condition variable and add to waiting queue:
 				sequence = @sequence
@@ -201,7 +201,10 @@ module Async
 					# Wait for our specific condition variable to be signaled:
 					return waiter.wait_for_value(@mutex, timeout)
 				ensure
-					waiter&.invalidate!
+					if waiter
+						waiter.invalidate!
+						@waiting.delete(waiter)
+					end
 				end
 			end
 		end
